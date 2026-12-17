@@ -24,6 +24,7 @@ Bambdas are lightweight, reusable Java-based scripts that run directly from Burp
 - Bad HTTP Request Fuzzer
 - PHP2Shell - Version Based Detection
 - UUID Analyzer and Generator
+- IP 2 Domain Lookup
 
 ## ⭐ Contributors
 

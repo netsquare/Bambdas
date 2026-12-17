@@ -1,0 +1,279 @@
+id: 9c03c274-ec83-4173-ad6a-a399c5a15ab9
+name: IP2DomainLookup
+function: CUSTOM_ACTION
+location: REPEATER
+source: "/**\n * IP 2 Domain Lookup: Discovers hostnames and co-hosted domains for\
+  \ Repeater IP targets via response headers, \n * TLS certificates, Reverse DNS,\
+  \ and HackerTarget, while skipping external lookups for private IPs.\n *\n * @author\
+  \ Nikunj Sapara (https://github.com/nikunjsapara)\n *\n **/\nlogging().logToOutput(\"\
+  ----- IP 2 Domain Lookup Started -----\");\r\nif (requestResponse == null || requestResponse.httpService()\
+  \ == null) {\n    logging().logToOutput(\"[X] No HTTP service/target found on this\
+  \ request.\\n----- IP 2 Domain Lookup Finished -----\");\n    return;\r\n}\n// Optional:\
+  \ Paste your HackerTarget API key here, or set the HACKERTARGET_API_KEY env var.\
+  \ Leave empty (\"\") for free tier.\nString apiKey = java.util.Objects.requireNonNullElse(System.getenv(\"\
+  HACKERTARGET_API_KEY\"), \"\").trim();\nint timeoutSec = 10, timeoutMs = timeoutSec\
+  \ * 1000;\nvar utf8 = java.nio.charset.StandardCharsets.UTF_8;\nvar originalService\
+  \ = requestResponse.httpService();\nString host = originalService.host(), ip = originalService.ipAddress();\n\
+  int port = originalService.port();\nboolean isHttps = originalService.secure();\n\
+  String target = (host != null && !host.isBlank()) ? host.trim() : (ip != null ?\
+  \ ip.trim() : \"\");\nif (target.isEmpty()) {\n    logging().logToOutput(\"[X] Target\
+  \ host/IP is empty. Aborting.\\n----- IP 2 Domain Lookup Finished -----\");\n  \
+  \  return;\n}\nif (target.startsWith(\"[\") && target.endsWith(\"]\")) target =\
+  \ target.substring(1, target.length() - 1);\njava.util.regex.Pattern ipv4Pattern\
+  \ = java.util.regex.Pattern.compile(\"^((25[0-5]|2[0-4]\\\\d|1\\\\d\\\\d|[1-9]?\\\
+  \\d)\\\\.){3}(25[0-5]|2[0-4]\\\\d|1\\\\d\\\\d|[1-9]?\\\\d)$\");\njava.util.function.Predicate<String>\
+  \ isIp = s -> {\n    if (s.contains(\":\")) return true;\n    int len = s.length();\n\
+  \    if (len < 7 || len > 15) return false;\n    char c0 = s.charAt(0);\n    return\
+  \ c0 >= '0' && c0 <= '9' && ipv4Pattern.matcher(s).matches();\n};\r\nif (!isIp.test(target))\
+  \ {\n    logging().logToOutput(\"[X] Target is a hostname (\" + target + \"), not\
+  \ an IP address. Aborting.\\n----- IP 2 Domain Lookup Finished -----\");\n    return;\r\
+  \n}\njava.net.InetAddress targetAddr;\ntry {\n    targetAddr = java.net.InetAddress.getByName(target);\n\
+  } catch (Exception e) {\n    logging().logToOutput(\"[X] Invalid IP format: \" +\
+  \ target + \"\\n----- IP 2 Domain Lookup Finished -----\");\n    return;\n}\nbyte[]\
+  \ ipBytes = targetAddr.getAddress();\nboolean isIpv4 = targetAddr instanceof java.net.Inet4Address;\n\
+  boolean wasMappedIpv6 = target.contains(\":\") && isIpv4;\ntarget = targetAddr.getHostAddress();\n\
+  String hostLiteral = isIpv4 ? target : \"[\" + target + \"]\";\nlogging().logToOutput(\"\
+  [i] Target: \" + hostLiteral + \":\" + port + \" (\" + (isHttps ? \"HTTPS\" : \"\
+  HTTP\") + \")\");\nif (wasMappedIpv6) logging().logToOutput(\"[i] Normalized IPv4-mapped\
+  \ IPv6 address to IPv4 (\" + target + \").\");\n\n// 1. PASSIVE RESPONSE HEADERS\
+  \ (Location, Set-Cookie, Access-Control-Allow-Origin)\r\nlogging().logToOutput(\"\
+  \\n[1/4] Passive Response Headers\");\nvar originalResponse = requestResponse.response();\n\
+  if (originalResponse == null) {\n    logging().logToOutput(\"[-] Skipped: No response\
+  \ received yet.\");\n} else {\n    var passiveDomains = new java.util.LinkedHashMap<String,\
+  \ java.util.Set<String>>();\n    String urlHostRegex = \"^(?:https?:)?//(?:[^/@]+@)?(\\\
+  \\[[^\\\\]]+\\\\]|[^/:?#\\\\s]+)\";\n    java.util.regex.Pattern urlHostPattern\
+  \ = null, cookieDomainPattern = null;\n    String locationNote = null;\n    boolean\
+  \ seenLocation = false;\n    for (var header : originalResponse.headers()) {\n \
+  \       String name = header.name();\n        if (!seenLocation && \"Location\"\
+  .equalsIgnoreCase(name)) {\n            seenLocation = true;\n            String\
+  \ headerValue = header.value().trim();\n            if (!headerValue.isEmpty())\
+  \ {\n                String locHost = null;\n                try { locHost = new\
+  \ java.net.URI(headerValue).getHost(); } catch (Exception ignored) {}\n        \
+  \        if (locHost == null && headerValue.contains(\"//\")) {\n              \
+  \      if (urlHostPattern == null) urlHostPattern = java.util.regex.Pattern.compile(urlHostRegex,\
+  \ java.util.regex.Pattern.CASE_INSENSITIVE);\n                    var headerValueMatcher\
+  \ = urlHostPattern.matcher(headerValue);\n                    if (headerValueMatcher.find())\
+  \ locHost = headerValueMatcher.group(1);\n                }\n                if\
+  \ (locHost != null) {\n                    locHost = locHost.trim();\n         \
+  \           if (locHost.startsWith(\"[\") && locHost.endsWith(\"]\")) locHost =\
+  \ locHost.substring(1, locHost.length() - 1);\n                }\n             \
+  \   if (locHost == null || locHost.isEmpty()) {\n                    locationNote\
+  \ = \"Location is a relative redirect\";\n                } else if (isIp.test(locHost))\
+  \ {\n                    boolean isSameIp = locHost.equalsIgnoreCase(target);\n\
+  \                    if (!isSameIp && locHost.matches(\"[0-9a-fA-F:.]+\")) {\n \
+  \                       try { isSameIp = targetAddr.equals(java.net.InetAddress.getByName(locHost));\
+  \ } catch (Exception ignored) {}\n                    }\n                    locationNote\
+  \ = \"Location redirects to \" + (isSameIp ? \"the same IP\" : \"another IP\") +\
+  \ \" (\" + locHost + \")\";\n                } else {\n                    String\
+  \ domain = locHost.toLowerCase(java.util.Locale.ROOT);\n                    if (domain.endsWith(\"\
+  .\")) domain = domain.substring(0, domain.length() - 1);\n                    if\
+  \ (!domain.isEmpty() && !isIp.test(domain)) passiveDomains.computeIfAbsent(domain,\
+  \ k -> new java.util.LinkedHashSet<>()).add(\"Location\");\n                }\n\
+  \            }\n        } else if (\"Set-Cookie\".equalsIgnoreCase(name)) {\n  \
+  \          if (cookieDomainPattern == null) cookieDomainPattern = java.util.regex.Pattern.compile(\"\
+  (?i);\\\\s*Domain\\\\s*=\\\\s*\\\\.?([^;\\\\s]+)\");\n            var cookieMatcher\
+  \ = cookieDomainPattern.matcher(header.value());\n            if (cookieMatcher.find())\
+  \ {\n                String domain = cookieMatcher.group(1).toLowerCase(java.util.Locale.ROOT);\n\
+  \                if (domain.endsWith(\".\")) domain = domain.substring(0, domain.length()\
+  \ - 1);\n                if (!domain.isEmpty() && !isIp.test(domain)) passiveDomains.computeIfAbsent(domain,\
+  \ k -> new java.util.LinkedHashSet<>()).add(\"Set-Cookie\");\n            }\n  \
+  \      } else if (\"Access-Control-Allow-Origin\".equalsIgnoreCase(name)) {\n  \
+  \          String acao = header.value().trim();\n            if (!acao.isEmpty()\
+  \ && !acao.equals(\"*\") && !acao.equalsIgnoreCase(\"null\")) {\n              \
+  \  String acaoHost = null;\n                try { acaoHost = new java.net.URI(acao).getHost();\
+  \ } catch (Exception ignored) {}\n                if (acaoHost == null && acao.contains(\"\
+  //\")) {\n                    if (urlHostPattern == null) urlHostPattern = java.util.regex.Pattern.compile(urlHostRegex,\
+  \ java.util.regex.Pattern.CASE_INSENSITIVE);\n                    var acaoMatcher\
+  \ = urlHostPattern.matcher(acao);\n                    if (acaoMatcher.find()) acaoHost\
+  \ = acaoMatcher.group(1);\n                }\n                if (acaoHost != null)\
+  \ {\n                    acaoHost = acaoHost.trim().toLowerCase(java.util.Locale.ROOT);\n\
+  \                    if (acaoHost.startsWith(\"[\") && acaoHost.endsWith(\"]\"))\
+  \ acaoHost = acaoHost.substring(1, acaoHost.length() - 1);\n                   \
+  \ if (acaoHost.endsWith(\".\")) acaoHost = acaoHost.substring(0, acaoHost.length()\
+  \ - 1);\n                    if (!acaoHost.isEmpty() && !isIp.test(acaoHost)) passiveDomains.computeIfAbsent(acaoHost,\
+  \ k -> new java.util.LinkedHashSet<>()).add(\"ACAO\");\n                }\n    \
+  \        }\n        }\n    }\n    if (passiveDomains.isEmpty()) {\n        logging().logToOutput(locationNote\
+  \ != null ? \"[-] No domains found (\" + locationNote + \"; none in Set-Cookie or\
+  \ ACAO).\" : \"[-] No domains found in response headers (Location, Set-Cookie, ACAO).\"\
+  );\n    } else {\n        var output = new StringBuilder(\"[+] Found \").append(passiveDomains.size()).append(\"\
+  \ domain(s):\");\n        for (var entry : passiveDomains.entrySet()) {\n      \
+  \      output.append(\"\\n  - \").append(entry.getKey()).append(\" (\").append(String.join(\"\
+  , \", entry.getValue())).append(')');\n        }\n        logging().logToOutput(output.toString());\n\
+  \    }\n}\n\n// 2. SSL/TLS CERTIFICATE (CN & SANs)\nlogging().logToOutput(\"\\n[2/4]\
+  \ SSL/TLS Certificate (CN / SAN)\");\nif (!isHttps) {\n    logging().logToOutput(\"\
+  [-] Skipped: Request is HTTP, not HTTPS.\");\n} else {\n    javax.net.ssl.HttpsURLConnection\
+  \ tlsCon = null;\n    try {\n        var trustAllCerts = new javax.net.ssl.TrustManager[]\
+  \ {\n            new javax.net.ssl.X509TrustManager() {\n                public\
+  \ java.security.cert.X509Certificate[] getAcceptedIssuers() { return null; }\n \
+  \               public void checkClientTrusted(java.security.cert.X509Certificate[]\
+  \ certs, String authType) {}\n                public void checkServerTrusted(java.security.cert.X509Certificate[]\
+  \ certs, String authType) {}\n            }\n        };\n        var mySslContext\
+  \ = javax.net.ssl.SSLContext.getInstance(\"TLS\");\n        mySslContext.init(null,\
+  \ trustAllCerts, null);\n        tlsCon = (javax.net.ssl.HttpsURLConnection) java.net.URI.create(\"\
+  https://\" + hostLiteral + \":\" + port + \"/\").toURL().openConnection();\n   \
+  \     tlsCon.setSSLSocketFactory(mySslContext.getSocketFactory());\n        tlsCon.setHostnameVerifier((hostname,\
+  \ session) -> true);\n        tlsCon.setConnectTimeout(timeoutMs);\n        tlsCon.setReadTimeout(timeoutMs);\n\
+  \        tlsCon.connect();\n        var certs = tlsCon.getServerCertificates();\n\
+  \        if (certs.length > 0 && certs[0] instanceof java.security.cert.X509Certificate\
+  \ x509) {\n            java.util.Set<String> certDomains = new java.util.LinkedHashSet<>();\n\
+  \            // Extract Common Name (CN)\n            try {\n                var\
+  \ ldapName = new javax.naming.ldap.LdapName(x509.getSubjectX500Principal().getName());\n\
+  \                for (javax.naming.ldap.Rdn rdn : ldapName.getRdns()) {\n      \
+  \              if (\"CN\".equalsIgnoreCase(rdn.getType()) && rdn.getValue() instanceof\
+  \ String cnRaw) {\n                        String cn = cnRaw.trim();\n         \
+  \               if (!cn.isEmpty() && !cn.equalsIgnoreCase(target)) certDomains.add(cn);\n\
+  \                    }\n                }\n            } catch (javax.naming.InvalidNameException\
+  \ e) {\n                logging().logToOutput(\"[X] Extract Common Name (CN) Failed:\
+  \ \" + e.getMessage());\n            }\n            // Extract DNS Subject Alternative\
+  \ Names (SAN type 2 = dNSName)\n            try {\n                java.util.Collection<java.util.List<?>>\
+  \ sans = x509.getSubjectAlternativeNames();\n                if (sans != null) {\n\
+  \                    for (java.util.List<?> san : sans) {\n                    \
+  \    if (san.size() >= 2 && Integer.valueOf(2).equals(san.get(0)) && san.get(1)\
+  \ instanceof String s) {\n                            String dnsName = s.trim();\n\
+  \                            if (!dnsName.isEmpty()) certDomains.add(dnsName);\n\
+  \                        }\n                    }\n                }\n         \
+  \   } catch (Exception e) {\n                logging().logToOutput(\"[X] Extract\
+  \ Subject Alternative Names (SAN) Failed: \" + e.getMessage());\n            }\n\
+  \            logging().logToOutput(certDomains.isEmpty() ? \"[-] No CN or DNS SANs\
+  \ found.\" : \"[+] Found \" + certDomains.size() + \" domain(s):\\n  - \" + String.join(\"\
+  \\n  - \", certDomains));\n        } else {\n            logging().logToOutput(\"\
+  [-] No X.509 certificate presented.\");\n        }\n    } catch (java.net.SocketTimeoutException\
+  \ e) {\n        logging().logToOutput(\"[X] TLS Timeout (\" + e.getMessage() + \"\
+  ): Target did not respond within \" + timeoutSec + \"s.\");\n    } catch (javax.net.ssl.SSLHandshakeException\
+  \ e) {\n        logging().logToOutput(\"[X] TLS Handshake Failed: \" + e.getMessage());\n\
+  \    } catch (java.net.ConnectException e) {\n        logging().logToOutput(\"[X]\
+  \ TLS connection refused/unreachable: \" + e.getMessage());\n    } catch (javax.net.ssl.SSLException\
+  \ e) {\n        logging().logToOutput(\"[X] TLS protocol/certificate error: \" +\
+  \ e.getMessage());\n    } catch (Exception e) {\n        logging().logToOutput(\"\
+  [X] TLS Error: \" + e.getMessage());\n    } finally {\n        if (tlsCon != null)\
+  \ tlsCon.disconnect();\n    }\n}\n\n// Private / special-use IP guard\nboolean isSpecialIp;\n\
+  int b0 = ipBytes[0] & 0xFF, b1 = ipBytes[1] & 0xFF, b2 = ipBytes[2] & 0xFF, b3 =\
+  \ ipBytes[3] & 0xFF;\nif (isIpv4) {\n    isSpecialIp = b0 == 0 || b0 >= 240    \
+  \                                  // 0.0.0.0/8, 240.0.0.0/4\n        || (b0 ==\
+  \ 100 && b1 >= 64 && b1 <= 127)                             // 100.64.0.0/10 (CGNAT)\n\
+  \        || (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2))                   //\
+  \ 192.0.0.0/24, TEST-NET-1\n        || (b0 == 198 && (b1 == 18 || b1 == 19 || (b1\
+  \ == 51 && b2 == 100))) // Benchmarking, TEST-NET-2\n        || (b0 == 203 && b1\
+  \ == 0 && b2 == 113);                             // TEST-NET-3\n} else {\n    isSpecialIp\
+  \ = (b0 & 0xE0) != 0x20                                                // Outside\
+  \ 2000::/3 (covers ULA, discard, NAT64, reserved)\n        || (b0 == 0x20 && b1\
+  \ == 0x01 && b2 == 0x0D && b3 == 0xB8)                    // 2001:db8::/32 (Documentation)\n\
+  \        || (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x02 && ipBytes[4]\
+  \ == 0 && ipBytes[5] == 0) // 2001:2::/48 (Benchmarking)\n        || (b0 == 0x3F\
+  \ && b1 == 0xFF && (b2 & 0xF0) == 0);                           // 3fff::/20 (Documentation)\n\
+  }\nif (targetAddr.isSiteLocalAddress() || targetAddr.isLoopbackAddress() || targetAddr.isLinkLocalAddress()\
+  \ || targetAddr.isAnyLocalAddress() || targetAddr.isMulticastAddress() || isSpecialIp)\
+  \ {\n    logging().logToOutput(\"\\n[!] Private/Internal IP detected (\" + target\
+  \ + \"). Aborting external lookups.\\n----- IP 2 Domain Lookup Finished -----\"\
+  );\n    return;\n}\n\n// 3. REVERSE DNS (PTR via Google DoH with Cloudflare DoH\
+  \ fallback)\nlogging().logToOutput(\"\\n[3/4] Reverse DNS (PTR)\");\nString ptrQuery;\n\
+  if (isIpv4) {\n    ptrQuery = b3 + \".\" + b2 + \".\" + b1 + \".\" + b0 + \".in-addr.arpa\"\
+  ;\n} else {\n    var ptrBuilder = new StringBuilder(72);\n    for (int i = ipBytes.length\
+  \ - 1; i >= 0; i--) {\n        int b = ipBytes[i] & 0xFF;\n        ptrBuilder.append(Character.forDigit(b\
+  \ & 0xF, 16)).append('.').append(Character.forDigit(b >>> 4, 16)).append('.');\n\
+  \    }\n    ptrQuery = ptrBuilder.append(\"ip6.arpa\").toString();\n}\nString[][]\
+  \ dohProviders = {\n    {\"Google DoH\", \"https://dns.google/resolve?name=\" +\
+  \ ptrQuery + \"&type=PTR\"},\n    {\"Cloudflare DoH\", \"https://cloudflare-dns.com/dns-query?name=\"\
+  \ + ptrQuery + \"&type=PTR\"}\n};\nburp.api.montoya.utilities.json.JsonNode root\
+  \ = null;\nint dnsRcode = -1;\nString lastDohError = null;\nfor (String[] provider\
+  \ : dohProviders) {\n    String providerName = provider[0];\n    java.net.HttpURLConnection\
+  \ con = null;\n    try {\n        con = (java.net.HttpURLConnection) java.net.URI.create(provider[1]).toURL().openConnection();\n\
+  \        con.setRequestProperty(\"Accept\", \"application/dns-json\");\n       \
+  \ con.setConnectTimeout(timeoutMs);\n        con.setReadTimeout(timeoutMs);\n  \
+  \      int status = con.getResponseCode();\n        if (status == 200) {\n     \
+  \       String json;\n            try (var is = con.getInputStream()) { json = new\
+  \ String(is.readAllBytes(), utf8); }\n            var parsed = burp.api.montoya.utilities.json.JsonNode.jsonNode(json);\n\
+  \            if (parsed != null && parsed.isObject()) {\n                Long statusVal\
+  \ = parsed.asObject().getLong(\"Status\");\n                int rcode = (statusVal\
+  \ != null) ? statusVal.intValue() : -1;\n                if (rcode == 2 || rcode\
+  \ == 5) {\n                    lastDohError = \"[X] \" + providerName + \" returned\
+  \ \" + (rcode == 2 ? \"SERVFAIL.\" : \"REFUSED.\");\n                } else {\n\
+  \                    root = parsed;\n                    dnsRcode = rcode;\n   \
+  \                 logging().logToOutput(\"[i] Resolver: \" + providerName + (\"\
+  Google DoH\".equals(providerName) ? \"\" : \" (fallback; Google DoH failed)\"));\n\
+  \                    break;\n                }\n            } else {\n         \
+  \       lastDohError = \"[X] \" + providerName + \" returned an unexpected JSON\
+  \ structure.\";\n            }\n        } else {\n            lastDohError = status\
+  \ == 429 ? \"[X] \" + providerName + \" rate limited the request (HTTP 429).\"\n\
+  \                : status >= 500 ? \"[X] \" + providerName + \" server error (HTTP\
+  \ \" + status + \").\"\n                : \"[X] \" + providerName + \" returned\
+  \ HTTP \" + status + \".\";\n        }\n    } catch (java.net.SocketTimeoutException\
+  \ e) {\n        lastDohError = \"[X] Timeout: \" + providerName + \" did not respond\
+  \ within \" + timeoutSec + \"s.\";\n    } catch (java.net.UnknownHostException e)\
+  \ {\n        lastDohError = \"[X] Network Error: Cannot reach \" + providerName\
+  \ + \" (offline or DNS blocked).\";\n    } catch (java.io.IOException e) {\n   \
+  \     lastDohError = \"[X] \" + providerName + \" HTTP/IO error: \" + e.getMessage();\n\
+  \    } catch (Exception e) {\n        lastDohError = \"[X] \" + providerName + \"\
+  \ lookup failed (\" + e.getClass().getSimpleName() + \"): \" + e.getMessage();\n\
+  \    } finally {\n        if (con != null) con.disconnect();\n    }\n}\nif (root\
+  \ == null) {\n    logging().logToOutput(lastDohError);\n} else if (dnsRcode == 0)\
+  \ {\n    java.util.List<String> ptrRecords = new java.util.ArrayList<>();\n    var\
+  \ answers = root.asObject().get(\"Answer\");\n    if (answers != null && answers.isArray())\
+  \ {\n        for (var answerNode : answers.asArray().asList()) {\n            if\
+  \ (!answerNode.isObject()) continue;\n            var answer = answerNode.asObject();\n\
+  \            String data = answer.getString(\"data\");\n            if (Long.valueOf(12L).equals(answer.getLong(\"\
+  type\")) && data != null && !data.isBlank()) {\n                String ptr = data.trim();\n\
+  \                if (ptr.endsWith(\".\")) ptr = ptr.substring(0, ptr.length() -\
+  \ 1);\n                if (!ptr.isEmpty()) ptrRecords.add(ptr);\n            }\n\
+  \        }\n    }\n    logging().logToOutput(ptrRecords.isEmpty() ? \"[-] None found\
+  \ (NODATA).\" : \"[+] Found \" + ptrRecords.size() + \" domain(s):\\n  - \" + String.join(\"\
+  \\n  - \", ptrRecords));\n} else {\n    logging().logToOutput(dnsRcode == 3 ? \"\
+  [-] No PTR record found (NXDOMAIN).\" : \"[X] Unexpected DNS response code \" +\
+  \ dnsRcode + \".\");  \n}\n\n// 4. REVERSE IP LOOKUP (HackerTarget)\nlogging().logToOutput(\"\
+  \\n[4/4] Reverse IP (HackerTarget)\");\nif (!isIpv4) {\n    logging().logToOutput(\"\
+  [-] Skipped: HackerTarget reverse-IP lookup requires an IPv4 address.\");\n} else\
+  \ {\n    java.net.HttpURLConnection con = null;\n    try {\n        con = (java.net.HttpURLConnection)\
+  \ java.net.URI.create(\"https://api.hackertarget.com/reverseiplookup/?q=\" + target).toURL().openConnection();\n\
+  \        con.setRequestProperty(\"User-Agent\", \"Mozilla/5.0 (Windows NT 10.0;\
+  \ Win64; x64)\");\n        boolean hasKey = !apiKey.isEmpty();\n        if (hasKey)\
+  \ con.setRequestProperty(\"X-API-Key\", apiKey);\n        con.setConnectTimeout(timeoutMs);\n\
+  \        con.setReadTimeout(timeoutMs);\n        int status = con.getResponseCode();\n\
+  \        String quota = con.getHeaderField(\"x-api-quota\"), count = con.getHeaderField(\"\
+  x-api-count\"), boost = con.getHeaderField(\"x-api-boost\");\n        String boostTrim\
+  \ = (boost != null) ? boost.trim() : \"\";\n        boolean hasBoost = false;\n\
+  \        if (!boostTrim.isEmpty()) {\n            try { hasBoost = Double.parseDouble(boostTrim)\
+  \ > 0; } catch (NumberFormatException ignored) {}\n        }\n        var meta =\
+  \ new StringBuilder(\"[i] Auth: \").append(hasKey ? \"API Key\" : \"Free Tier (No\
+  \ API Key)\");\n        if (quota != null && count != null) {\n            String\
+  \ quotaTrim = quota.trim(), countTrim = count.trim();\n            meta.append(\"\
+  \ | Quota: \").append(countTrim).append('/').append(quotaTrim);\n            try\
+  \ {\n                int remaining = Math.max(0, Integer.parseInt(quotaTrim) - Integer.parseInt(countTrim));\n\
+  \                meta.append(\" used (\").append(remaining).append(\" remaining\
+  \ today)\");\n                if (remaining == 0 && !hasBoost) meta.append(\" [QUOTA\
+  \ EXHAUSTED]\");\n            } catch (NumberFormatException ignored) {}\n     \
+  \   }\n        if (hasBoost) meta.append(\" | Purchased Credits Remaining (Boost):\
+  \ \").append(boostTrim);\n        logging().logToOutput(meta.toString());\n    \
+  \    if (status == 200) {\n            String body;\n            try (var is = con.getInputStream())\
+  \ { body = new String(is.readAllBytes(), utf8); }\n            var domains = body.lines().map(String::trim).filter(line\
+  \ -> !line.isEmpty()).toList();\n            if (domains.isEmpty()) {\n        \
+  \        logging().logToOutput(\"[-] No data returned by HackerTarget API (empty\
+  \ response).\");\n            } else {\n                String firstLine = domains.get(0);\n\
+  \                if (firstLine.contains(\" \") || firstLine.startsWith(\"<\") ||\
+  \ !firstLine.contains(\".\")) {\n                    String firstLower = firstLine.toLowerCase(java.util.Locale.ROOT);\n\
+  \                    if (firstLower.contains(\"api count exceeded\")) logging().logToOutput(\"\
+  [X] Daily API quota exceeded. Add a paid API key or wait for daily reset.\");\n\
+  \                    else if (firstLower.contains(\"no dns a records found\")) logging().logToOutput(\"\
+  [-] No co-hosted domains found in HackerTarget.\");\n                    else if\
+  \ (firstLower.contains(\"api key\") || firstLower.contains(\"unauthorized\")) logging().logToOutput(\"\
+  [X] API Key Error: \" + firstLine);\n                    else logging().logToOutput(\"\
+  [X] API Error: \" + firstLine);\n                } else {\n                    logging().logToOutput(\"\
+  [+] Found \" + domains.size() + \" domain(s):\\n  - \" + String.join(\"\\n  - \"\
+  , domains));\n                }\n            }\n        } else if (status == 429)\
+  \ {\n            logging().logToOutput(\"[X] Rate limit hit (HTTP 429): Max 2 requests/second\
+  \ allowed. Slow down and retry.\");\n        } else if (status == 401 || status\
+  \ == 403) {\n            logging().logToOutput(\"[X] Authentication failed (HTTP\
+  \ \" + status + \"): Invalid or expired HackerTarget API key.\");\n        } else\
+  \ if (status >= 500) {\n            logging().logToOutput(\"[X] HackerTarget Server\
+  \ Error (HTTP \" + status + \"). Try again later.\");\n        } else {\n      \
+  \      logging().logToOutput(\"[X] Unexpected HTTP Status from HackerTarget API:\
+  \ \" + status);\n        }\n    } catch (java.net.SocketTimeoutException e) {\n\
+  \        logging().logToOutput(\"[X] Timeout: HackerTarget API did not respond within\
+  \ \" + timeoutSec + \"s.\");\n    } catch (java.net.UnknownHostException e) {\n\
+  \        logging().logToOutput(\"[X] Network Error: Cannot reach api.hackertarget.com\
+  \ (offline or DNS blocked).\");\n    } catch (javax.net.ssl.SSLException e) {\n\
+  \        logging().logToOutput(\"[X] SSL/TLS Error: \" + e.getMessage());\n    }\
+  \ catch (java.io.IOException e) {\n        logging().logToOutput(\"[X] HackerTarget\
+  \ HTTP/IO error: \" + e.getMessage());\n    } catch (Exception e) {\n        logging().logToOutput(\"\
+  [X] HackerTarget lookup failed (\" + e.getClass().getSimpleName() + \"): \" + e.getMessage());\n\
+  \    } finally {\n        if (con != null) con.disconnect();\n    }\n}\nlogging().logToOutput(\"\
+  \\n----- IP 2 Domain Lookup Finished -----\");"
